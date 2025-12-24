@@ -31,8 +31,10 @@ def _notify(title: str, message: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Watch a Kitty pane for an output pattern")
-    parser.add_argument("pane_id", nargs="?", type=int, help="Pane id")
-    parser.add_argument("pattern", help="Regex pattern to watch for")
+    # Keep these as strings so `tc-watch --cwd X "ready|listening"` works.
+    # We shift positionals below when a pane id isn't provided.
+    parser.add_argument("pane_id", nargs="?", help="Pane id (optional)")
+    parser.add_argument("pattern", nargs="?", help="Regex pattern to watch for")
     parser.add_argument("--cwd", help="Find target pane by substring match on cwd")
     parser.add_argument("--timeout", type=int, default=300, help="Timeout in seconds (default: 300)")
     parser.add_argument("--interval", type=float, default=1.0, help="Poll interval in seconds (default: 1.0)")
@@ -42,7 +44,24 @@ def main() -> None:
 
     client = KittyClient(timeout_s=2.0)
 
-    pane_id = args.pane_id
+    pane_id: int | None = None
+    pattern = args.pattern
+    if pattern is None:
+        # Called as: tc-watch [--cwd ...] "<pattern>"
+        pattern = args.pane_id
+        args.pane_id = None
+    else:
+        # Called as: tc-watch <pane_id> "<pattern>"
+        if args.pane_id is not None and str(args.pane_id).isdigit():
+            pane_id = int(args.pane_id)
+        elif args.pane_id is not None:
+            print("pane_id must be an integer (or omit it and use --cwd)", file=sys.stderr)
+            raise SystemExit(1)
+
+    if not pattern:
+        print("must specify a pattern to watch for", file=sys.stderr)
+        raise SystemExit(1)
+
     if args.cwd:
         try:
             kitty_state = client.ls()
@@ -64,11 +83,11 @@ def main() -> None:
         raise SystemExit(1)
 
     flags = 0 if args.case_sensitive else re.IGNORECASE
-    pattern = re.compile(args.pattern, flags)
+    pattern = re.compile(pattern, flags)
 
     seen: set[str] = set()
     start = time.time()
-    print(f"watching pane {pane_id} for pattern: {args.pattern}")
+    print(f"watching pane {pane_id} for pattern: {pattern.pattern}")
 
     while time.time() - start < args.timeout:
         try:

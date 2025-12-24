@@ -51,7 +51,9 @@ def _resolve_pane_id(client: KittyClient, pane_id: int | None, cwd: str | None, 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Send text/commands to a Kitty pane")
-    parser.add_argument("pane_id", nargs="?", type=int, help="Pane id")
+    # NOTE: This is intentionally a string (not int) so `tc-send --cwd X "echo hi"`
+    # works. If this were `type=int`, argparse would try to parse "echo" as an int.
+    parser.add_argument("pane_id", nargs="?", help="Pane id (optional)")
     parser.add_argument("text", nargs=argparse.REMAINDER, help="Text to send (wrap in quotes for one command)")
     parser.add_argument("--cwd", help="Find target pane by substring match on cwd")
     parser.add_argument("--service", help="Find target pane by detected service type/framework (dev_server, node, etc.)")
@@ -61,7 +63,16 @@ def main() -> None:
     args = parser.parse_args()
 
     client = KittyClient(timeout_s=2.0)
-    pane_id = _resolve_pane_id(client, args.pane_id, args.cwd, args.service)
+    pane_id: int | None = None
+    if args.pane_id is not None:
+        # If the first positional isn't an int, treat it as the start of the text payload.
+        if str(args.pane_id).isdigit():
+            pane_id = int(args.pane_id)
+        else:
+            args.text = [str(args.pane_id)] + list(args.text or [])
+            args.pane_id = None
+
+    pane_id = _resolve_pane_id(client, pane_id, args.cwd, args.service)
 
     if args.interrupt:
         try:

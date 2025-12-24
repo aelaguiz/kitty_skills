@@ -1,6 +1,11 @@
 ---
 name: terminal-context
-description: Complete Kitty terminal awareness + control for coding agents: list panes/tabs, read scrollback, map ports→processes, parse per-pane git/last-command metadata (from shell hooks), and send commands/focus panes. Use when user mentions “another terminal”, “is the server running”, “what failed”, or you need to run/inspect commands across panes.
+description: >-
+  Complete Kitty terminal awareness + control for coding agents: list panes/tabs,
+  read scrollback, map ports→processes, parse per-pane git/last-command metadata
+  (from shell hooks), and send commands/focus panes. Use when user mentions
+  "another terminal", "is the server running", "what failed", or you need to
+  run/inspect commands across panes.
 ---
 
 # terminal-context
@@ -21,4 +26,3 @@ Prefer `tc-context`, `tc-output`, `tc-send`, and `tc-watch` over manual copy/pas
 
 ## Setup
 - For deterministic/non-interactive use, enable a Kitty socket (`listen_on`) and install shell hooks. See `references/SETUP.md`.
-

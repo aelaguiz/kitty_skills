@@ -63,28 +63,99 @@ def run_cmd(cmd: list[str], timeout_s: float = 4.0) -> subprocess.CompletedProce
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
 
 
+def _normalize_to_arg(value: str) -> str:
+    v = (value or "").strip()
+    if not v:
+        return v
+    # Accept raw unix socket paths ("/tmp/kitty-...") and normalize them for kitten/kitty.
+    if v.startswith("/"):
+        return f"unix:{v}"
+    return v
+
+
+def _expand_user_placeholder(sock: str) -> list[str]:
+    # Kitty supports {user} placeholder in listen_on, but some environments can expose
+    # literal "{user}" in env vars, while the socket on disk may be expanded (or vice-versa).
+    if "{user}" not in sock:
+        return [sock]
+    user = os.environ.get("USER") or getpass.getuser() or "user"
+    return [sock, sock.replace("{user}", user)]
+
+
+def _tmp_kitty_socket_candidates() -> list[str]:
+    """
+    Best-effort discovery of Kitty sockets in /tmp for the current user.
+
+    This is what makes the tools "just work" when run outside Kitty (no KITTY_LISTEN_ON).
+    """
+    tmp = Path("/tmp")
+    if not tmp.exists():
+        return []
+
+    uid = os.getuid()
+    candidates: list[tuple[float, str]] = []
+    # Support both "kitty" and "kitty-*" style naming (Kitty can append suffixes).
+    for p in tmp.glob("kitty*"):
+        try:
+            if not p.is_socket():
+                continue
+            st = p.stat()
+            if st.st_uid != uid:
+                continue
+            # Sort by mtime so the most recently touched socket is preferred when multiple exist.
+            candidates.append((st.st_mtime, f"unix:{str(p)}"))
+        except Exception:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return [c[1] for c in candidates]
+
+
 def _candidate_kitty_sockets() -> list[str]:
     # Prefer explicit override.
     override = os.environ.get("TC_KITTY_SOCKET")
     if override:
-        return [override]
+        override = _normalize_to_arg(override)
+        out: list[str] = []
+        for s in _expand_user_placeholder(override):
+            out.append(s)
+        return out
 
     listen_on = os.environ.get("KITTY_LISTEN_ON")
     if listen_on:
-        return [listen_on]
+        listen_on = _normalize_to_arg(listen_on)
+        out: list[str] = []
+        for s in _expand_user_placeholder(listen_on):
+            out.append(s)
+        return out
 
     user = os.environ.get("USER") or getpass.getuser() or "user"
-    return [
+    # Prefer scanning /tmp first; it makes running from non-Kitty shells work reliably.
+    scanned = _tmp_kitty_socket_candidates()
+    guesses = [
         f"unix:/tmp/kitty-{user}",
         "unix:/tmp/kitty",
     ]
+    out: list[str] = []
+    for s in scanned + guesses:
+        for expanded in _expand_user_placeholder(s):
+            out.append(_normalize_to_arg(expanded))
+    # Preserve ordering but de-dupe.
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for s in out:
+        if s and s not in seen:
+            seen.add(s)
+            deduped.append(s)
+    return deduped
 
 
 def _socket_file_exists(sock: str) -> bool:
     if not sock.startswith("unix:"):
         return True
     path = sock.removeprefix("unix:")
-    return Path(path).exists()
+    p = Path(path)
+    return p.exists() and p.is_socket()
 
 
 @dataclass(frozen=True)
@@ -101,9 +172,15 @@ class KittyClient:
         if self._endpoint is not None:
             return self._endpoint
 
-        # First, try sockets that exist.
+        # First, try sockets that exist and actually respond (avoids choosing stale sockets).
         for sock in _candidate_kitty_sockets():
-            if _socket_file_exists(sock):
+            if not _socket_file_exists(sock):
+                continue
+            try:
+                probe = run_cmd(["kitten", "@", "--to", sock, "ls"], timeout_s=min(0.75, self.timeout_s))
+            except Exception:
+                continue
+            if probe.returncode == 0:
                 self._endpoint = KittyEndpoint(to_arg=sock)
                 return self._endpoint
 
@@ -118,7 +195,8 @@ class KittyClient:
         raise KittyRemoteError(
             "No Kitty remote control socket detected. "
             "Set `listen_on unix:/tmp/kitty-{user}` in kitty.conf and restart Kitty "
-            "(or set TC_ALLOW_IN_BAND=1 for best-effort in-band remote control)."
+            "(or set TC_KITTY_SOCKET to your active socket like `unix:/tmp/kitty-...`). "
+            "As a fallback you can also set TC_ALLOW_IN_BAND=1 for best-effort in-band remote control."
         )
 
     def _run(self, args: list[str]) -> str:
